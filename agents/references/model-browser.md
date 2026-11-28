@@ -87,11 +87,12 @@ customers see would be a line such as `customerNotice: !developer`.
 | `mlaUtilization` | MLA Utilization under Performance |
 | `evaluationDetails` | how an accuracy run was evaluated |
 | `referenceTables` | the tables of published and FP32 baseline scores |
-| `commandBranch` | the `--branch` option in the copied CLI command. The customer command names no branch and downloads from `main` |
+| `commandBranch` | the `--branch` option of the selected branch in the copied CLI command. The customer command names no branch and downloads from `main`, except in a staging preview of another branch, where it names that branch |
 
 Three customer-view rules live outside this list, and the header of `audience.js` names
 them. `styles.css` hides `.developer-only` markup, and the branch and compiler tags.
-`environment.js` keeps customers on Main.
+`environment.js` keeps customers on the catalog branch the build names, which a production build
+holds to `main`.
 
 ### Hide something new from customers
 
