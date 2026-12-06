@@ -237,8 +237,9 @@ first. The measurement then runs at least 10 passes and at least 60 s.
 above 1 is faster than real time. `latency_avg_ms` and its percentiles are the
 time for one step whose audio is ready, such as one Parakeet window or one
 Nemotron chunk. `feature_latency_ms`, `encoder_latency_ms`, and
-`decoder_latency_ms` are the mean time of that step's log-mel features, its
-encoder call with its tensors, and its token decoding. A recording's first step
+`decoder_latency_ms` are the mean time of that step's audio features, such as
+log-mel features or Wav2Vec2's convolutional frontend, its encoder call with
+its tensors, and its token decoding. A recording's first step
 also sets the model up, so it counts toward `rtfx` and not toward the latencies.
 The report holds no `throughput_fps` and no `energy_per_inference_joules`,
 because a step of one model holds a different amount of audio from a step of
