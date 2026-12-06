@@ -51,8 +51,8 @@ The runner user therefore needs passwordless `sudo` for both writes.
 ## The performance script
 
 Every model that declares `performance` includes `scripts/performance.py` in
-its own GitHub folder. CI runs that same script. Copy the model folder and
-`tools/model_report` to the DevKit, extract the model's accuracy dataset, and
+its own GitHub folder. CI runs that same script. Copy the model folder,
+`tools/model_report` and `tools/model_inputs` to the DevKit, extract the model's accuracy dataset, and
 run the script with PyNeat; no registry installation or YAML configuration is
 needed:
 
@@ -112,7 +112,9 @@ performance: {}
 Without `build_profiles`, every build profile is measured. Every Core report must
 hold the metrics [`metrics.json`](../tools/model_report/metrics.json) marks
 `required`: average latency, throughput, average SoM power, and energy per
-inference. An LLM or VLM report is checked per workload instead. Each workload must
+inference. A speech recognition report must hold `rtfx`, average latency, and
+average SoM power instead, and holds no throughput
+([speech recognition](#benchmark-input)). An LLM or VLM report is checked per workload instead. Each workload must
 hold `ttft_ms` and `decode_tps`, a text workload also `prefill_tps`, and each
 workload's telemetry must give `avg_power_watts`. Decoder and
 measurement settings have one source of truth in `performance.py`; they are
@@ -128,6 +130,8 @@ The report records each component's execution plan: each step, the processor
 it runs on, and the tensors between steps. The plan comes from the same Model
 the script benchmarks, so it reflects that script's options, such as a box
 decoder. The model page draws it as the component's execution graph.
+Core writes each step's processor as `MLA`, `EV74`, or `A65`, and the model
+page shows `EV74` as DSP and `A65` as CPU.
 
 A failed call exits unsuccessfully. Keep the log: a missing report is not a
 successful benchmark. Keep archives and results outside Git.
@@ -139,6 +143,32 @@ The script runs once per benchmarked build profile, with every component's MPK.
 CI passes `--dataset` with the model's first accuracy dataset, and only for a build
 profile that accuracy measures.
 
+`scripts/unpack_benchmark_datasets.sh` unpacks each dataset into a dataset folder. A
+marker beside each unpack lets a later step of the same job reuse it without reading the
+archive again. The archive comes from the DevKit pool's shared dataset archive share when
+the share's index lists the dataset's SHA-256 and size and the share answers a listing
+within 20 seconds. The script reads that archive once, in place, and checks its SHA-256
+and size against `model.yaml` as it unpacks it. When the share cannot give the archive or
+the check fails, the script removes what it unpacked, and the Dataset Registry downloads
+the archive into a cache on the NVMe. The script checks that archive before it unpacks it.
+
+In CI the dataset step unpacks into the job's dataset folder, both stages reuse it, and
+the job removes it when it ends. On your own DevKit, `scripts/run_model_performance.sh`
+and `scripts/run_model_accuracy.sh` each unpack the datasets into their own work folder
+and remove it when they end. To unpack once for both, set `DATASET_DIR` to a folder
+outside that work folder, and delete it when you are done.
+
+These environment variables set the locations:
+
+| Variable | Default | Holds |
+|---|---|---|
+| `DATASET_DIR` | `$WORK_DIR/datasets` | the unpacked datasets |
+| `DATASET_CACHE` | `/media/nvme/datasets/artifacts` | the archives the Dataset Registry downloads |
+| `DATASET_LOCK` | `/media/nvme/datasets/locks/prepare.lock` | the lock that lets one run at a time download an archive |
+| `SHARED_DATASET_ARCHIVES` | `/mnt/dataset-private/current` | the shared dataset archive share. Without it, each archive comes from the Dataset Registry |
+
+`NVME_MOUNT`, by default `/media/nvme`, moves `DATASET_CACHE` and `DATASET_LOCK` together.
+
 For an image model, the benchmark repeats one real camera-sized frame, so its
 throughput is what an application gets from a 720p frame to decoded results,
 not the MPK alone:
@@ -146,10 +176,10 @@ not the MPK alone:
 1. The script picks one image from the dataset's validation split with
    `random.Random(0)`, so every run measures the same image. Pose models pick
    among the images with labelled people, which pose accuracy scores.
-2. It reads the image as RGB and letterboxes it into a 1280x720 frame with
-   `letterbox_to_720p`: scaled to fit, centered, and padded with grey (114).
-   The function is OpenCV and NumPy code inside the script, not a shared
-   module.
+2. It reads the image as RGB with `read_rgb` and letterboxes it into a
+   1280x720 frame with `letterbox_to_720p`: scaled to fit, centered, and padded
+   with grey (114). Both come from `model_inputs.frame`, a shared module of
+   OpenCV and NumPy code under `tools/`.
 3. It passes the frame to Core in `BenchmarkOptions.inputs` as an RGB
    `pyneat.Tensor`. The Model uses the image route
    (`preprocess.kind = InputKind.Image`), so Neat's preprocessing resizes,
@@ -193,6 +223,30 @@ dataset-image test in `tests/test_model_report.py` skips a model without an
 image input, so its own `tests/benchmark/test_performance.py` checks the sample,
 the tensors and the CPU steps.
 
+A speech recognition model measures recordings of its accuracy dataset, and
+every speech model measures them the same way. Parakeet TDT 0.6B v3 and
+Nemotron 3.5 ASR Streaming 0.6B read FLEURS en-US test. `performance_recordings`
+in [`tools/model_inputs/fleurs.py`](../tools/model_inputs/fleurs.py) selects the
+first recordings in filename order that together hold at least 30 s of audio,
+and each recording stays whole.
+[`tools/model_report/speech_performance.py`](../tools/model_report/speech_performance.py)
+then times them. One pass transcribes each recording once, one after another,
+each from fresh model state, as fast as the model allows. Two warm-up passes run
+first. The measurement then runs at least 10 passes and at least 60 s.
+`rtfx` is the seconds of audio transcribed per second, end to end, so a value
+above 1 is faster than real time. `latency_avg_ms` and its percentiles are the
+time for one step whose audio is ready, such as one Parakeet window or one
+Nemotron chunk. `feature_latency_ms`, `encoder_latency_ms`, and
+`decoder_latency_ms` are the mean time of that step's log-mel features, its
+encoder call with its tensors, and its token decoding. A recording's first step
+also sets the model up, so it counts toward `rtfx` and not toward the latencies.
+The report holds no `throughput_fps` and no `energy_per_inference_joules`,
+because a step of one model holds a different amount of audio from a step of
+another. Compare speech models by `rtfx`. The script passes one sentence that names what the model
+runs on each recording, such as Parakeet's 14 s windows of 10 s past, 2 s new,
+and 2 s lookahead audio, or Nemotron's 560 ms cached chunks. The workload holds
+that sentence with the number of recordings and the audio they hold.
+
 A model without an accuracy dataset builds a fixed, realistic input in its
 own script and takes no `--dataset`. An image model passes one 1280x720 RGB
 frame on the image route, as above, and the shared fixed-frame test in
@@ -227,8 +281,8 @@ component, in `model.yaml` order:
 
 ```bash
 PYTHONPATH=tools ~/pyneat/bin/python models/rf_detr_nano/scripts/performance.py \
-  --mpk backbone=/workspace/rf_detr_nano_w8a8_w16a16_backbone_mpk.tar.gz \
-  --mpk decoder=/workspace/rf_detr_nano_w8a8_w16a16_decoder_mpk.tar.gz \
+  --mpk backbone=/workspace/rf_detr_nano_w8a16_w16a16_backbone_mpk.tar.gz \
+  --mpk decoder=/workspace/rf_detr_nano_w8a16_w16a16_decoder_mpk.tar.gz \
   --dataset coco-2017-val=/media/nvme/datasets/coco-2017-val \
   --output /workspace/performance
 ```
@@ -314,10 +368,13 @@ keeps under each component:
 - `mla_layer_stats`: each compiled layer's `stage_index`, `name` and
   `latency_us`. Zero-time entries are kept in compiler order. Names describe
   compiled layers, which may fuse or split source ONNX operators.
-- `mla_stage_stats`: each MLA stage's `stage_index` and mean `latency_us`.
+- `mla_stage_stats`: each MLA stage's `stage_index` and mean `latency_us`, the
+  time the MLA spends executing the stage, which MLA-RT's `--stats` file reports
+  as `tile.lat`. The model browser shows a component's sum as its
+  [MLA-only latency](model-browser.md#the-model-page).
 
 Each also has a `status`: `ok`, `not requested`, or why Core could not profile.
-A stage index counts all executable stages, including A65 stages, so MLA
+A stage index counts all executable stages, including CPU (`A65`) stages, so MLA
 indices can have gaps.
 
 Use an idle DevKit with `mla-rt` in `PATH` and the MIP-to-kernel handoff fix
@@ -391,18 +448,18 @@ throughput pass:
 | `avg_cpu_usage_pct`, `peak_cpu_usage_pct` | CPU usage averaged over all cores |
 | `avg_cpu_core_usage_pct`, `peak_cpu_core_usage_pct` | The busiest CPU core: the highest per-core average, and the highest per-core peak, which can be different cores |
 | `mla_memory_avg_mib`, `mla_memory_peak_mib` | MLA memory: buffers from the MLA memory pool, plus shared buffers only the MLA uses |
-| `ev74_memory_avg_mib`, `ev74_memory_peak_mib` | EV74 memory: buffers EV74 holds, such as the frames it preprocesses for the MLA |
+| `ev74_memory_avg_mib`, `ev74_memory_peak_mib` | DSP memory: buffers the DSP holds, such as the frames it preprocesses for the MLA |
 | `avg_linux_memory_mib`, `peak_linux_memory_mib` | Memory the whole board uses (Linux `MemTotal - MemAvailable`) |
 
-Sentinel gives each buffer one owner, so MLA and EV74 memory add up to the
-model's accelerator memory: a shared buffer EV74 also uses counts as EV74, and
+Sentinel gives each buffer one owner, so MLA and DSP memory add up to the
+model's accelerator memory: a shared buffer the DSP also uses counts as DSP, and
 frames a video decoder or camera ISP produced count as neither. Linux memory
-covers every process on the board and includes EV74's buffers, so it is board
-context, not the model's memory, and does not add to the other two. EV74
-memory needs Sentinel with `ev74_mem_allocated_mb`; with an older daemon the
-report has no EV74 memory. Reports measured before that change carried the
+covers every process on the board and includes the DSP's buffers, so it is board
+context, not the model's memory, and does not add to the other two. DSP
+memory needs Sentinel with `ev74_mem_allocated_mb`. With an older daemon, the
+report has no DSP memory. Reports measured before that change carried the
 whole contiguous memory (CMA) pool in use instead; the browser no longer shows
-it, and their MLA memory also counted the buffers EV74 hands to the MLA. The
+it, and their MLA memory also counted the buffers the DSP hands to the MLA. The
 individual temperature sensors and CPU cores are not registry metrics; they
 stay in the report's `telemetry`, where the browser reads the per-core load.
 
@@ -457,8 +514,8 @@ MoLE from the LLiMa revision that `deps/manifest.json` pins.
 | --- | --- |
 | Ordinary LLM | Text input buckets |
 | Ordinary VLM | Text buckets, plus one encoder-sized image with “Describe what you see in the image.” |
-| Speculative LLM | Full GSM8K, BFCL v3 simple/multiple and AlpacaEval datasets |
-| Speculative VLM | Those text datasets, plus full RealWorldQA, DocVQA validation and ChartQA at dataset image resolution |
+| Speculative LLM | GSM8K, BFCL v3 simple/multiple and AlpacaEval |
+| Speculative VLM | Those text datasets, plus RealWorldQA, DocVQA validation and ChartQA at dataset image resolution |
 
 Text buckets double from 128 through `max_context - 1024`, including that
 boundary: 128, 256, 512, 1024, 2048 and 3072 for 4K context. Ordinary workloads
@@ -468,8 +525,13 @@ dataset requests allow up to 256 generated tokens; ordinary text measures the
 first token plus 256 decode steps.
 
 Speculative profiles declare an ordinary model/profile in `benchmark_baseline`.
-Both deployments use the same dataset sources, prompts, context and output
-budgets. BFCL is skipped for both deployments if either lacks a native tool
+Both deployments measure every prompt, with the same dataset sources, context
+and output budgets, unless the model declares
+[`performance.samples`](metadata-schema.md#performance). Then both measure the
+same seeded random subset of each dataset, and the report records each
+dataset's full and measured counts. The datasets come from
+their Dataset Registry archives, which `generation_benchmark.py` pins and reads
+from the DevKit dataset share, and MoLE reads them with Hugging Face offline. BFCL is skipped for both deployments if either lacks a native tool
 template; the reason is recorded in the log and JSON report.
 Reports include TTFT (time to first token), text prefill TPS, decode TPS excluding the first
 token, draft contribution (accepted draft/generated tokens) and generation speedup (aggregate
@@ -482,5 +544,6 @@ Sentinel recording once at startup.
 
 For local runs, use MoLE with `PYTHONPATH=tools` and the model's `performance.py`
 with `--deployment`, `--output` and, for speculative models, `--baseline` pointing
-to the staged baseline receipt. Results use `model-report.json`; raw reports
+to the staged baseline receipt. A speculative run needs the dataset share at
+`SHARED_DATASET_ARCHIVES`. Results use `model-report.json`; raw reports
 retain request and token timings.
