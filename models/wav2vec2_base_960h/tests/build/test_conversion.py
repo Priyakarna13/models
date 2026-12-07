@@ -1,8 +1,45 @@
 """Check that conversion retains the complete upstream CTC forward pass."""
 
+import sys
+
 import numpy as np
+import pytest
 from model_registry.fetch import Fetcher
 from model_registry.model import load_model
+
+
+@pytest.mark.parametrize(
+    "case", ["valid", "wrong type", "wrong entrypoint", "missing file", "extra file", "wrong repo"]
+)
+def test_validate_source_requires_wav2vec2_checkpoint_files(load_script, model_dir, case):
+    convert = load_script("convert")
+    source = load_model(model_dir)["conversion"]["default"]["source"]
+    if case == "wrong type":
+        source["type"] = "file"
+    elif case == "wrong entrypoint":
+        source["entrypoint"] = "config.json"
+    elif case == "missing file":
+        source["files"].pop()
+    elif case == "extra file":
+        source["files"].append({"path": "other.json"})
+    elif case == "wrong repo":
+        source["files"][0]["uri"] = source["files"][0]["uri"].replace("facebook/wav2vec2-base-960h", "other/model")
+    if case == "valid":
+        convert.validate_source(source)
+    else:
+        with pytest.raises(ValueError, match="Expected the Wav2Vec2 file set"):
+            convert.validate_source(source)
+
+
+def test_conversion_rejects_source_before_fetch(load_script, model_dir, monkeypatch, tmp_path):
+    convert = load_script("convert")
+    metadata = load_model(model_dir)
+    metadata["conversion"]["default"]["source"]["entrypoint"] = "config.json"
+    monkeypatch.setattr(convert, "load_metadata", lambda _: metadata)
+    monkeypatch.setattr(convert, "Fetcher", lambda: pytest.fail("Invalid source reached the fetcher"))
+    monkeypatch.setattr(sys, "argv", ["convert.py", "--output-dir", str(tmp_path / "output")])
+    with pytest.raises(ValueError, match="Expected the Wav2Vec2 file set"):
+        convert.main()
 
 
 def test_complete_export_matches_checkpoint(converted, model_dir):

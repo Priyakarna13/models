@@ -3,15 +3,8 @@ conversion:
 compile:
   run_tests: true
 accuracy:
-  run_tests: true
-  expected:
-    w8a16:
-      fleurs-en-us-test:
-        wer: 0.1999
-        wer_as_written: 0.2222
-        cer: 0.0763
+  run_tests: false
+  skip_reason: No published accuracy report provides expected values yet.
 performance:
-  run_tests: true
-  expected:
-    w8a16:
-      rtfx: 6.0
+  run_tests: false
+  skip_reason: No published performance report provides expected values yet.

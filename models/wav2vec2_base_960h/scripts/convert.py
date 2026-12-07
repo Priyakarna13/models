@@ -9,6 +9,21 @@ from model_registry.fetch import Fetcher
 from model_registry.model import load_model as load_metadata
 
 MODEL_DIR = Path(__file__).resolve().parents[1]
+CHECKPOINT = "model.safetensors"
+SOURCE_FILES = {CHECKPOINT, "config.json", "preprocessor_config.json", "vocab.json"}
+SOURCE_REPOSITORY = "hf://models/facebook/wav2vec2-base-960h@"
+
+
+def validate_source(source):
+    files = source.get("files", [])
+    paths = [item.get("path") for item in files]
+    valid = source.get("type") == "file_set" and source.get("entrypoint") == CHECKPOINT
+    valid = valid and len(paths) == len(SOURCE_FILES) and set(paths) == SOURCE_FILES
+    valid = valid and all(
+        item.get("uri", "").startswith(SOURCE_REPOSITORY) and item["uri"].endswith("/" + item["path"]) for item in files
+    )
+    if not valid:
+        raise ValueError(f"Expected the Wav2Vec2 file set {sorted(SOURCE_FILES)}, model.yaml declares {source}")
 
 
 def convert(source: Path, output_dir: Path) -> Path:
@@ -53,7 +68,9 @@ def main():
     conversions = load_metadata(MODEL_DIR)["conversion"]
     if args.conversion not in conversions:
         parser.error(f"Unknown conversion {args.conversion!r}")
-    source, *_ = Fetcher().fetch_source(conversions[args.conversion]["source"])
+    declaration = conversions[args.conversion]["source"]
+    validate_source(declaration)
+    source, *_ = Fetcher().fetch_source(declaration)
     convert(source, args.output_dir.resolve())
 
 

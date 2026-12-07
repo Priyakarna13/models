@@ -17,6 +17,7 @@ upstream:
 resources:
   license:
     source:
+      # The checkpoint has no license file; fairseq uses MIT while the checkpoint declares Apache-2.0.
       uri: https://raw.githubusercontent.com/spdx/license-list-data/31846481de7ea17d92f2f46fad76abe58b2e9bb0/text/Apache-2.0.txt
       sha256: 074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff
       size_bytes: 10280
