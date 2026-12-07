@@ -6,8 +6,8 @@ Usage: PYTHONPATH=tools python accuracy.py --mpk model=<encoder archive> --resou
 Transcribes each recording of the test split on its own, in filename order, and scores the transcripts against
 FLEURS's raw transcriptions, as every speech model does: model_inputs.fleurs reads the recordings,
 model_report.speech_accuracy runs them, and model_report.speech_error_rates gives the word and character error
-rates after the shared English normalization and the word error rate as written. The model writes capital letters
-without punctuation, so its word error rate as written counts nearly every word.
+rates after the shared English normalization and the word error rate as written. The latter lowercases text and
+replaces punctuation and symbols with spaces, but does not normalize numbers, spelling or contractions.
 
 Transcriber runs the model in overlapping windows: normalization and the convolutional frontend on the CPU, the
 encoder through the Model API, and greedy CTC decoding. The window comes from the package's frontend.onnx and the
@@ -209,15 +209,17 @@ def main(argv: list[str] | None = None) -> int:
         )
     references = [recording.transcription for recording in recordings]
 
-    report = model_report.from_accuracy({
-        dataset_id: {
-            "metrics": speech_error_rates.error_rates(references, transcripts, TRANSCRIPT_LANGUAGE),
-            "split": fleurs.SPLIT,
-            "evaluated_samples": len(recordings),
-            "available_samples": len(available),
-            "details": {"inference_seconds": round(inference_seconds, 1)},
-        },
-    })
+    report = model_report.from_accuracy(
+        {
+            dataset_id: {
+                "metrics": speech_error_rates.error_rates(references, transcripts, TRANSCRIPT_LANGUAGE),
+                "split": fleurs.SPLIT,
+                "evaluated_samples": len(recordings),
+                "available_samples": len(available),
+                "details": {"inference_seconds": round(inference_seconds, 1)},
+            },
+        }
+    )
     report.save(args.output)
     measured = report.document["datasets"][dataset_id]["metrics"]
     print(json.dumps({name: round(value, 4) for name, value in measured.items()}))

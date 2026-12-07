@@ -4,6 +4,7 @@ import argparse
 from pathlib import Path
 
 from model_registry.conversion import conversion_outputs
+from model_registry.dependencies import onnx_opset_version, require_onnx_opset_version
 from model_registry.fetch import Fetcher
 from model_registry.model import load_model as load_metadata
 
@@ -34,10 +35,13 @@ def convert(source: Path, output_dir: Path) -> Path:
         str(output),
         input_names=["input_values"],
         output_names=["logits"],
-        opset_version=17,
+        opset_version=onnx_opset_version(),
         do_constant_folding=True,
         dynamo=False,
     )
+    import onnx
+
+    require_onnx_opset_version(onnx.load(str(output), load_external_data=False))
     return output
 
 

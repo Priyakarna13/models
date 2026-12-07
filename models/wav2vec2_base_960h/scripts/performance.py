@@ -27,9 +27,6 @@ from model_report import speech_performance
 from model_report.speech_transcript import StageClock, Step
 
 DATASET = "fleurs-en-us-test"
-# The report holds no MLA layer or stage stats, because this script runs no Core benchmark of the encoder.
-MLA_LAYER_STATS = {"status": "not requested", "layers": []}
-MLA_STAGE_STATS = {"status": "not requested", "stages": []}
 
 # From here to runtime_directory, the code that runs the model is the same as in accuracy.py.
 
@@ -187,6 +184,34 @@ def pipeline_description(window_samples: int) -> str:
     )
 
 
+def profile_encoder(transcriber: Transcriber, audio: np.ndarray) -> tuple[dict, dict]:
+    """Profile the encoder separately from the end-to-end speech timing."""
+    import pyneat
+
+    window = audio[: transcriber.window_samples]
+    window = np.pad(window, (0, transcriber.window_samples - len(window)))
+    window = (window - window.mean()) / np.sqrt(window.var() + NORMALIZATION_EPSILON)
+    features = np.ascontiguousarray(transcriber.frontend.run(None, {"input_values": window[None]})[0])
+    options = pyneat.BenchmarkOptions()
+    options.num_samples = 10
+    options.min_duration_ms = 1000
+    options.include_mla_layer_stats = True
+    options.include_mla_stage_stats = True
+    options.inputs = [pyneat.Tensor.from_numpy(features, copy=True, layout=pyneat.TensorLayout.HWC)]
+    report = transcriber.model.benchmark(options)
+    layers = [
+        {"stage_index": item.stage_index, "name": item.name, "latency_us": item.latency_us}
+        for item in report.mla_layer_stats.layers
+    ]
+    stages = [
+        {"stage_index": item.stage_index, "latency_us": item.latency_us} for item in report.mla_stage_stats.stages
+    ]
+    return {"status": report.mla_layer_stats.status, "layers": layers}, {
+        "status": report.mla_stage_stats.status,
+        "stages": stages,
+    }
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mpk", required=True, help="compiled model archive")
@@ -207,14 +232,15 @@ def main() -> None:
         measured = speech_performance.measure_transcription(
             transcriber.transcribe, audio, sample_rate=fleurs.SAMPLE_RATE
         )
-        report = speech_performance.report(
-            measured,
-            {"model": transcriber.model},
-            recordings=[recording.filename for recording in recordings],
-            pipeline=pipeline_description(transcriber.window_samples),
-            mla_layer_stats={"model": MLA_LAYER_STATS},
-            mla_stage_stats={"model": MLA_STAGE_STATS},
-        )
+    layer_stats, stage_stats = profile_encoder(transcriber, audio[0])
+    report = speech_performance.report(
+        measured,
+        {"model": transcriber.model},
+        recordings=[recording.filename for recording in recordings],
+        pipeline=pipeline_description(transcriber.window_samples),
+        mla_layer_stats={"model": layer_stats},
+        mla_stage_stats={"model": stage_stats},
+    )
     report.save(args.output)
     print(json.dumps(report.document["metrics"], indent=2))
 

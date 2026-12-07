@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sys
 import wave
 from pathlib import Path
 from types import SimpleNamespace
@@ -12,6 +13,38 @@ import numpy as np
 import pytest
 from model_registry.model_tests import measured_shortfalls
 from model_report.speech_transcript import STAGES, Step
+
+
+def test_fp32_baseline_uses_shared_fleurs_and_scorer(load_script, monkeypatch, write_silent_fleurs, tmp_path):
+    accuracy = load_script("accuracy")
+    monkeypatch.setitem(sys.modules, "accuracy", accuracy)
+
+    class Options:
+        def add_session_config_entry(self, *_):
+            pass
+
+    class Session:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        def get_inputs(self):
+            return [SimpleNamespace(shape=[1, 80000])]
+
+        def run(self, _outputs, inputs):
+            assert inputs["input_values"].shape == (1, 80000)
+            return [np.zeros((1, 249, 32), dtype=np.float32)]
+
+    monkeypatch.setitem(sys.modules, "onnxruntime", SimpleNamespace(SessionOptions=Options, InferenceSession=Session))
+    baseline = load_script("fp32_baseline_accuracy")
+    write_silent_fleurs(tmp_path / "dataset", {"a.wav": 1})
+    output = tmp_path / "fp32.json"
+    arguments = ["--onnx", "model.onnx", "--dataset", f"fleurs-en-us-test={tmp_path / 'dataset'}"]
+    arguments += ["--output", str(output)]
+    assert baseline.main(arguments) == 0
+    report = json.loads(output.read_text())
+    assert report["evaluated_samples"] == 1
+    assert report["metrics"] == {"wer": 1.0, "wer_as_written": 1.0, "cer": 1.0}
+
 
 # The window frontend.onnx fixes, the frames the encoder gives for it, and the tokens of vocab.json.
 WINDOW_SAMPLES, FRAMES, TOKENS = 80000, 249, 32

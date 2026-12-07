@@ -2,13 +2,13 @@
 
 import argparse
 import json
-import logging
 import shutil
 import tarfile
 import tempfile
 from importlib.metadata import version
 from pathlib import Path
 
+from model_registry.compile_script import compiler_log_level
 from model_registry.fetch import sha256_file
 from model_registry.model import load_model as load_metadata
 from surgery import BOUNDARY, split
@@ -77,9 +77,11 @@ def compile_model(source: Path, output: Path, profile: str):
         )
         name = metadata["id"] + "_" + profile
         quantized = net.quantize(
-            calibration_data=None, quantization_config=config, model_name=name, log_level=logging.INFO
+            calibration_data=None, quantization_config=config, model_name=name, log_level=compiler_log_level()
         )
-        quantized.compile(output_path=str(temporary / "compiled"), batch_size=1, log_level=logging.INFO, preserve=False)
+        quantized.compile(
+            output_path=str(temporary / "compiled"), batch_size=1, log_level=compiler_log_level(), preserve=False
+        )
         archives = list((temporary / "compiled").rglob("*_mpk.tar.gz"))
         if len(archives) != 1:
             raise ValueError("Expected exactly one compiled archive")

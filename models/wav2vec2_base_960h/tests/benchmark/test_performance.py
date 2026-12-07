@@ -8,8 +8,37 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import numpy as np
 from model_registry.model_tests import measured_shortfalls
 from model_report.speech_transcript import STAGES, Step
+
+
+def test_encoder_profiling_requests_and_returns_mla_stats(load_script, monkeypatch):
+    performance = load_script("performance")
+    options = SimpleNamespace()
+    layer = SimpleNamespace(stage_index=1, name="encoder", latency_us=42.0)
+    stage = SimpleNamespace(stage_index=1, latency_us=44.0)
+    report = SimpleNamespace(
+        mla_layer_stats=SimpleNamespace(status="ok", layers=[layer]),
+        mla_stage_stats=SimpleNamespace(status="ok", stages=[stage]),
+    )
+    model = SimpleNamespace(benchmark=lambda supplied: report if supplied is options else None)
+    pyneat = SimpleNamespace(
+        BenchmarkOptions=lambda: options,
+        Tensor=SimpleNamespace(from_numpy=lambda value, **kwargs: value),
+        TensorLayout=SimpleNamespace(HWC="hwc"),
+    )
+    monkeypatch.setitem(sys.modules, "pyneat", pyneat)
+    transcriber = SimpleNamespace(
+        window_samples=8,
+        frontend=SimpleNamespace(run=lambda *_: [np.ones((1, 2, 3), dtype=np.float32)]),
+        model=model,
+    )
+    layers, stages = performance.profile_encoder(transcriber, np.ones(8, dtype=np.float32))
+    assert options.include_mla_layer_stats and options.include_mla_stage_stats
+    assert len(options.inputs) == 1
+    assert layers == {"status": "ok", "layers": [{"stage_index": 1, "name": "encoder", "latency_us": 42.0}]}
+    assert stages == {"status": "ok", "stages": [{"stage_index": 1, "latency_us": 44.0}]}
 
 
 def test_performance_meets_its_expected_values(
@@ -54,6 +83,9 @@ def test_performance_times_the_first_recordings_with_the_shared_speech_measureme
         def __exit__(self, *_):
             pass
 
+        def close(self):
+            pass
+
         def transcribe(self, audio):
             heard.append(len(audio) // 16000)
             # Half real time, however many overlapping windows the encoder ran.
@@ -64,6 +96,9 @@ def test_performance_times_the_first_recordings_with_the_shared_speech_measureme
                 yield Step("FULL TRANSCRIPT", {"features": 0.125, "encoder": 0.25, "decoder": 0.125})
 
     monkeypatch.setattr(benchmark, "Transcriber", Transcriber)
+    monkeypatch.setattr(
+        benchmark, "profile_encoder", lambda *_: ({"status": "ok", "layers": []}, {"status": "ok", "stages": []})
+    )
     arguments = ["--mpk", str(mpk), "--dataset", f"fleurs-en-us-test={tmp_path / 'dataset'}"]
     monkeypatch.setattr(sys, "argv", ["performance.py", *arguments, "--output", str(tmp_path / "results")])
 
@@ -80,8 +115,8 @@ def test_performance_times_the_first_recordings_with_the_shared_speech_measureme
     assert "5 s windows that advance by 4 s" in report["workload"]
     assert report["components"]["model"] == {
         "execution_plan": plan,
-        "mla_layer_stats": {"status": "not requested", "layers": []},
-        "mla_stage_stats": {"status": "not requested", "stages": []},
+        "mla_layer_stats": {"status": "ok", "layers": []},
+        "mla_stage_stats": {"status": "ok", "stages": []},
     }
     timings = json.loads((tmp_path / "results/asr-timings.json").read_text(encoding="utf-8"))
     assert timings["transcripts"] == {"1.wav": "FULL TRANSCRIPT", "2.wav": "FULL TRANSCRIPT"}
